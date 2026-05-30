@@ -13,5 +13,12 @@ Main entry points:
 Pass a custom loss through the `error_function` keyword (default:
 `best_approximation_error`, singular-value errors for matrices).
 
-In the Julia REPL, run `include("solver.jl")` and use `?erm_H` to read
-docstrings.
+## Data (`sbm.jl`)
+
+- `bsbm(n, k, p, q)` — balanced stochastic block model (even block sizes
+  when `n` is not divisible by `k`).
+- `sample_D(k0, k1, p, q, P_N)` — sample `(G, Y)` from
+  ``\mathcal{D}(k_0, k_1, p, q, N)`` with `N = min(support(P_N))`.
+
+In the Julia REPL, run `include("solver.jl")` or `include("sbm.jl")` and
+use `?erm_H` / `?sample_D` to read docstrings.
