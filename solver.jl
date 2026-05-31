@@ -213,7 +213,7 @@ function erm_H(
     groups, deltas, observed_sizes =
         preprocess_samples(Xs, Ys, k; error_function = error_function)
 
-    # Arbitrary extension for unobserved sizes.
+    # Arbitrary default extension for unobserved sizes.
     rho = ones(Int, k)
     tau = zeros(Float64, k)
 
@@ -227,6 +227,8 @@ function erm_H(
         tau[s] = tau_star[s][r_best]
     end
 
+    extend_monotone!(rho, tau, observed_sizes)
+    
     return rho, tau, observed_sizes
 end
 
@@ -262,7 +264,7 @@ function extend_monotone!(
 
     # Before the first observed size.
     for s in 1:(s_min - 1)
-        rho[s] = min(s, rho[s_min])
+        rho[s] = 0.0
         tau[s] = 0.0
     end
 
@@ -273,13 +275,13 @@ function extend_monotone!(
 
         for s in (s_left + 1):(s_right - 1)
             rho[s] = rho[s_left]
-            tau[s] = 0.0
+            tau[s] = tau[s_left]
         end
     end
 
     for s in (s_max + 1):k
         rho[s] = rho[s_max]
-        tau[s] = 0.0
+        tau[s] = tau[s_max]
     end
 
     return rho, tau

@@ -1,10 +1,12 @@
 using Random
+using LinearAlgebra
 using Plots
 using PGFPlotsX
 using LaTeXStrings
 
 include("sbm.jl")
 include("efrm.jl")
+include("natural_numbers_pmfs.jl")
 
 # IBM Design Library color-blind-safe palette (color-hex.com/color-palette/1044488)
 const IBM_COLORBLIND = ["#648FFF", "#785EF0", "#DC267F", "#FE6100", "#FFB000"]
@@ -23,29 +25,50 @@ function configure_plotting!()
     )
 end
 
-"""
-    harmonic_pmf(N::Int; n_max::Int=N + 500)
+const SINGULAR_VALUE_INDEX = 7
 
-Build a `DiscretePMF` with support `{N, …, n_max}` and
-``P_N(n) \\propto 1/(n - N + 1)``, renormalized on the finite support.
-"""
-function harmonic_pmf(N::Int; n_max::Int = N + 500)
-    support = collect(N:n_max)
-    raw = [1.0 / (n - N + 1) for n in support]
-    probs = raw ./ sum(raw)
-    return DiscretePMF(support, probs)
+function mth_singular_value(X::AbstractMatrix, m::Int = SINGULAR_VALUE_INDEX)
+    σ = svdvals(X)
+    length(σ) >= m || throw(ArgumentError("matrix has fewer than $m singular values"))
+    return σ[m]
 end
 
-function main(; seed::Int = 42, n_samples::Int = 100, eps::Float64 = 0.05)
+function plot_square_step!(plt, x, y; label, color, markersize::Real = 1.8)
+    x = collect(x)
+    y = Float64.(collect(y))
+    Plots.plot!(
+        plt,
+        x,
+        y;
+        seriestype = :steppost,
+        label = label,
+        color = color,
+        linewidth = 1.5,
+    )
+    # Plots.scatter!(
+    #     plt,
+    #     x,
+    #     y;
+    #     label = false,
+    #     color = color,
+    #     marker = :circle,
+    #     markersize = markersize,
+    #     markerstrokewidth = 0,
+    #     markerstrokecolor = color,
+    # )
+    return plt
+end
+
+function main(; seed::Int = 42, n_samples::Int = 10000, eps::Float64 = 0.05)
     rng = MersenneTwister(seed)
 
-    N = 100
+    N = 200
     p = 0.9
     q = 0.1
-    P_N = harmonic_pmf(N)
+    P_N = shifted_exponential_pmf(N, 0.1)
 
     blocks_1(n) = ceil(Int, sqrt(n))
-    blocks_2(n) = ceil(Int, sqrt(n)) - 5
+    blocks_2(n) = max(0, ceil(Int, sqrt(n)) - 7)
 
     Xs = Vector{Matrix{Float64}}(undef, n_samples)
     Ys = Vector{Int}(undef, n_samples)
@@ -86,11 +109,22 @@ if abspath(PROGRAM_FILE) == @__FILE__
     tau_H = results.tau_H
     rho_up = results.rho_up
     tau_up = results.tau_up
+    Xs = results.Xs
+    Ys = results.Ys
+    m_singular_value_y0 = [mth_singular_value(X) for (X, y) in zip(Xs, Ys) if y == 0]
+    m_singular_value_y1 = [mth_singular_value(X) for (X, y) in zip(Xs, Ys) if y == 1]
+    sizes_y0 = [sample_dimension(X) for (X, y) in zip(Xs, Ys) if y == 0]
+    sizes_y1 = [sample_dimension(X) for (X, y) in zip(Xs, Ys) if y == 1]
     s = collect(1:k)
     b1 = Float64.(blocks_1.(s))
     b2 = Float64.(blocks_2.(s))
     s_post = N:k
     blocks_color = IBM_COLORBLIND[3]
+
+    err_H = misclassification_error(rho_H, tau_H, k, Xs, Ys)
+    err_up = misclassification_error(rho_up, tau_up, k, Xs, Ys)
+    println("Misclassification error (erm_H):    ", err_H)
+    println("Misclassification error (erm_H_up): ", err_up)
 
     p1 = Plots.plot(
         s_post,
@@ -104,17 +138,17 @@ if abspath(PROGRAM_FILE) == @__FILE__
         ylabel = L"$\rho(s)$",
         title = L"Rank map $\rho$",
     )
-    Plots.plot!(
+    plot_square_step!(
         p1,
         s,
-        Float64.(rho_H);
+        rho_H;
         label = L"\texttt{erm\_H}",
         color = IBM_COLORBLIND[1],
     )
-    Plots.plot!(
+    plot_square_step!(
         p1,
         s,
-        Float64.(rho_up);
+        rho_up;
         label = L"\texttt{erm\_H\_up}",
         color = IBM_COLORBLIND[2],
     )
@@ -125,6 +159,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
         label = L"\texttt{blocks\_1}",
         color = blocks_color,
         linestyle = :dot,
+        seriestype = :steppost,
     )
     Plots.plot!(
         p1,
@@ -133,18 +168,22 @@ if abspath(PROGRAM_FILE) == @__FILE__
         label = L"\texttt{blocks\_2}",
         color = blocks_color,
         linestyle = :dash,
+        seriestype = :steppost,
     )
 
-    p2 = Plots.plot(
-        s,
-        tau_H;
-        label = L"\texttt{erm\_H}",
-        color = IBM_COLORBLIND[1],
+    p2 = Plots.plot(;
         xlabel = L"$s$",
         ylabel = L"$\tau(s)$",
         title = L"Threshold map $\tau$",
     )
-    Plots.plot!(
+    plot_square_step!(
+        p2,
+        s,
+        tau_H;
+        label = L"\texttt{erm\_H}",
+        color = IBM_COLORBLIND[1],
+    )
+    plot_square_step!(
         p2,
         s,
         tau_up;
@@ -152,7 +191,61 @@ if abspath(PROGRAM_FILE) == @__FILE__
         color = IBM_COLORBLIND[2],
     )
 
-    plt = Plots.plot(p1, p2; layout = (2, 1), size = (700, 600))
+    all_m_singular_value = vcat(m_singular_value_y0, m_singular_value_y1)
+    m_singular_value_lo, m_singular_value_hi = extrema(all_m_singular_value)
+    nbins = 3 * max(1, ceil(Int, log2(length(all_m_singular_value)) + 1))
+    m_singular_value_bins = collect(range(m_singular_value_lo, m_singular_value_hi; length = nbins + 1))
+
+    p3 = Plots.histogram(
+        m_singular_value_y0;
+        bins = m_singular_value_bins,
+        label = false,
+        color = IBM_COLORBLIND[1],
+        alpha = 0.85,
+        xlabel = L"$\sigma_7(X)$",
+        ylabel = L"count",
+        title = L"$\sigma_7$, $Y = 0$",
+    )
+
+    p4 = Plots.histogram(
+        m_singular_value_y1;
+        bins = m_singular_value_bins,
+        label = false,
+        color = IBM_COLORBLIND[2],
+        alpha = 0.85,
+        xlabel = L"$\sigma_7(X)$",
+        ylabel = L"count",
+        title = L"$\sigma_7$, $Y = 1$",
+    )
+
+    all_sizes = vcat(sizes_y0, sizes_y1)
+    size_lo, size_hi = extrema(all_sizes)
+    size_nbins = 3 * max(1, ceil(Int, log2(length(all_sizes)) + 1))
+    size_bins = collect(range(size_lo, size_hi; length = size_nbins + 1))
+
+    p5 = Plots.histogram(
+        sizes_y0;
+        bins = size_bins,
+        label = false,
+        color = IBM_COLORBLIND[1],
+        alpha = 0.85,
+        xlabel = L"$n$",
+        ylabel = L"count",
+        title = L"$n$, $Y = 0$",
+    )
+
+    p6 = Plots.histogram(
+        sizes_y1;
+        bins = size_bins,
+        label = false,
+        color = IBM_COLORBLIND[2],
+        alpha = 0.85,
+        xlabel = L"$n$",
+        ylabel = L"count",
+        title = L"$n$, $Y = 1$",
+    )
+
+    plt = Plots.plot(p1, p2, p3, p4, p5, p6; layout = (3, 2), size = (800, 950))
     savefig(plt, "experiment_rho_tau.pdf")
     try
         display(plt)
