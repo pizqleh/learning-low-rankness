@@ -1,7 +1,7 @@
 using LinearAlgebra
 
 """
-    best_approximation_error(X::AbstractMatrix)
+    best_approximation_error(X::AbstractMatrix; normalized=false)
 
 Return operator-norm best approximation errors by rank for a matrix.
 
@@ -9,10 +9,12 @@ For `size(X) = (d_1, d_2)` and `d = \\min(d_1, d_2)`, return
 ``[\\delta_1, \\ldots, \\delta_d]`` with
 ``\\delta_i = \\inf_{\\operatorname{rank}(Z) \\le i} \\|X - Z\\|_{\\mathrm{op}}``.
 Equivalently, with singular values `σ_1 ≥ σ_2 ≥ …` of `X`,
-``\\delta_i = σ_{i+1}`` for `i < d` and ``\\delta_d = 0``.
+``\\delta_i = σ_{i+1}`` for `i < d` and ``\\delta_d = 0`` when `normalized = false`;
+if `normalized = true`, use ``\\delta_i = σ_{i+1}/\\sqrt{d}`` for `i < d`.
 
 # Arguments
 - `X::AbstractMatrix`: input matrix.
+- `normalized::Bool`: if `true`, divide each ``σ_{i+1}`` by ``\\sqrt{d}``; default `false`.
 
 # Returns
 A vector of length `d = \\min(d_1, d_2)` containing the best
@@ -20,14 +22,14 @@ operator-norm approximation errors at ranks `1, …, d`.
 
 See also: [`preprocess_samples`](@ref).
 """
-function best_approximation_error(X::AbstractMatrix)
+function best_approximation_error(X::AbstractMatrix; normalized::Bool = false)
     d1, d2 = size(X)
     d = min(d1, d2)
     σ = svdvals(X)
 
     δ = Vector{eltype(X)}(undef, d)
     for i in 1:(d - 1)
-        δ[i] = σ[i + 1]
+        δ[i] = normalized ? σ[i + 1] / sqrt(d) : σ[i + 1]
     end
     if d > 0
         δ[d] = zero(eltype(X))
@@ -228,7 +230,7 @@ function erm_H(
     end
 
     extend_monotone!(rho, tau, observed_sizes)
-    
+
     return rho, tau, observed_sizes
 end
 
@@ -349,7 +351,7 @@ function erm_H_up(
                 P_s[r] = P_s[r - 1]
             end
 
-            if r <= s_prev && V_prev[r] <= V_prev[P_s[r]]
+            if r <= s_prev && V_prev[r] < V_prev[P_s[r]]
                 P_s[r] = r
             end
 
@@ -377,6 +379,221 @@ function erm_H_up(
 
     # Extend to all unobserved sizes while preserving monotonicity of rho.
     extend_monotone!(rho, tau, observed_sizes)
+
+    return rho, tau, observed_sizes
+end
+
+
+"""
+    erm_H_constant_tau(Xs, Ys, k; error_function=X -> best_approximation_error(X; normalized=true))
+
+Solve efficient risk minimization (EfRM) over ``\\mathcal{H}`` with unrestricted
+rank map `ρ` and a single constant threshold `τ` (independent of `s`).
+
+For each observed size `s` and rank `r`, let `R(s, r)` be the local
+misclassification cost at threshold `τ` (as in [`compute_local_costs`](@ref)).
+Minimize the total training error
+``\\min_{\\rho,\\,\\tau} \\sum_{s \\in S} R(s, \\rho(s))`` by sweeping `τ` through
+all distinct score values and, at each `τ`, tracking ``\\min_r R_\\tau(s, r)``
+per size with segment trees. Recover `ρ(s)` as the smallest rank attaining the
+local minimum at the optimal `τ`.
+
+# Arguments
+- `Xs::Vector`: training inputs.
+- `Ys::Vector{Int}`: binary labels in `{0, 1}`.
+- `k::Int`: maximum feature dimension.
+- `error_function`: callable mapping each `X` to a vector
+  `[δ_1, …, δ_{d_X}]` of best approximation errors by rank; defaults to
+  `X -> best_approximation_error(X; normalized=true)`.
+
+# Returns
+A tuple `(rho, tau, observed_sizes)` where `rho[s]` is the learned rank map on
+`s = 1, …, k` (extended from observed sizes via [`extend_monotone!`](@ref)),
+`tau` is the learned constant threshold (a `Float64`), and
+`observed_sizes` is the observed size set `S`.
+
+See also: [`erm_H`](@ref), [`compute_local_costs`](@ref), [`extend_monotone!`](@ref).
+"""
+function erm_H_constant_tau(
+    Xs::Vector,
+    Ys::Vector{Int},
+    k::Int;
+    error_function = (X -> best_approximation_error(X; normalized = true)),
+)
+    groups, deltas, observed_sizes =
+        preprocess_samples(Xs, Ys, k; error_function = error_function)
+
+    rho = ones(Int, k)
+    tau = 0.0
+
+    isempty(observed_sizes) && return rho, tau, observed_sizes
+
+    # ------------------------------------------------------------
+    # Initialize R_tau(s,r) for tau below all delta values.
+    # Then all predictions are 0, so the error is # positives in I_s.
+    # ------------------------------------------------------------
+
+    R = Dict{Int, Vector{Int}}()
+
+    # Segment tree storage.
+    tree_size = Dict{Int, Int}()
+    tree_value = Dict{Int, Vector{Int}}()
+    tree_arg = Dict{Int, Vector{Int}}()
+
+    for s in observed_sizes
+        inds = groups[s]
+        n_positive = count(i -> Ys[i] == 1, inds)
+
+        R_s = fill(n_positive, s)
+        R[s] = R_s
+
+        # Build segment tree for min over r = 1,...,s.
+        size_tree = 1
+        while size_tree < s
+            size_tree *= 2
+        end
+
+        values = fill(typemax(Int), 2 * size_tree)
+        args = fill(typemax(Int), 2 * size_tree)
+
+        for r in 1:s
+            values[size_tree + r - 1] = R_s[r]
+            args[size_tree + r - 1] = r
+        end
+
+        for node in (size_tree - 1):-1:1
+            left = 2 * node
+            right = 2 * node + 1
+
+            if values[left] < values[right] ||
+               (values[left] == values[right] && args[left] < args[right])
+                values[node] = values[left]
+                args[node] = args[left]
+            else
+                values[node] = values[right]
+                args[node] = args[right]
+            end
+        end
+
+        tree_size[s] = size_tree
+        tree_value[s] = values
+        tree_arg[s] = args
+    end
+
+    current_loss = sum(tree_value[s][1] for s in observed_sizes)
+
+    best_loss = current_loss
+    best_tau = -Inf
+
+    # ------------------------------------------------------------
+    # Build and sort threshold events.
+    # Each event corresponds to one delta_{i,r}.
+    # ------------------------------------------------------------
+
+    events = Tuple{Float64, Int, Int, Int}[]
+
+    for i in 1:length(Xs)
+        s = length(deltas[i])
+
+        if haskey(groups, s)
+            for r in 1:s
+                push!(events, (deltas[i][r], s, r, Ys[i]))
+            end
+        end
+    end
+
+    sort!(events, by = x -> x[1])
+
+    # ------------------------------------------------------------
+    # Sweep tau through all distinct delta values.
+    # ------------------------------------------------------------
+
+    j = 1
+    while j <= length(events)
+        a = events[j][1]
+
+        while j <= length(events) && events[j][1] == a
+            _, s, r, y = events[j]
+
+            # Remove old contribution of size s.
+            current_loss -= tree_value[s][1]
+
+            # Update R_tau(s,r).
+            if y == 1
+                R[s][r] -= 1
+            else
+                R[s][r] += 1
+            end
+
+            # Inline segment tree point update at position r.
+            size_tree = tree_size[s]
+            values = tree_value[s]
+            args = tree_arg[s]
+
+            node = size_tree + r - 1
+            values[node] = R[s][r]
+            args[node] = r
+
+            node ÷= 2
+            while node >= 1
+                left = 2 * node
+                right = 2 * node + 1
+
+                if values[left] < values[right] ||
+                   (values[left] == values[right] && args[left] < args[right])
+                    values[node] = values[left]
+                    args[node] = args[left]
+                else
+                    values[node] = values[right]
+                    args[node] = args[right]
+                end
+
+                node ÷= 2
+            end
+
+            # Add new contribution of size s.
+            current_loss += tree_value[s][1]
+
+            j += 1
+        end
+
+        if current_loss < best_loss
+            best_loss = current_loss
+            best_tau = a
+        end
+    end
+
+    tau = best_tau
+
+    # ------------------------------------------------------------
+    # Recover rho once, at the best threshold tau.
+    # ------------------------------------------------------------
+
+    for s in observed_sizes
+        inds = groups[s]
+
+        best_r = 1
+        best_cost = typemax(Int)
+
+        for r in 1:s
+            cost = 0
+
+            for i in inds
+                pred = deltas[i][r] <= tau ? 1 : 0
+                cost += pred != Ys[i]
+            end
+
+            if cost < best_cost
+                best_cost = cost
+                best_r = r
+            end
+        end
+
+        rho[s] = best_r
+    end
+
+    tau_map = zeros(Float64, k)
+    extend_monotone!(rho, tau_map, observed_sizes)
 
     return rho, tau, observed_sizes
 end
