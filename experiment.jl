@@ -10,17 +10,41 @@ include("efrm.jl")
 include("natural_numbers_pmfs.jl")
 
 
-function main(; seed::Int = 42, n_samples::Int = 10000, eps::Float64 = 0.05)
+function train_test_split(
+    Xs::Vector,
+    Ys::Vector{Int},
+    rng::AbstractRNG;
+    test_fraction::Float64 = 0.1,
+)
+    n = length(Xs)
+    @assert length(Ys) == n
+    @assert 0 < test_fraction < 1
+    n_test = max(1, round(Int, test_fraction * n))
+    n_train = n - n_test
+    perm = randperm(rng, n)
+    train_idx = perm[1:n_train]
+    test_idx = perm[(n_train + 1):end]
+    return Xs[train_idx], Ys[train_idx], Xs[test_idx], Ys[test_idx]
+end
+
+function main(;
+    seed::Int = 42,
+    n_samples::Int = 1000,
+    eps::Float64 = 0.05,
+    test_fraction::Float64 = 0.1,
+)
     t0 = time()
     rng = MersenneTwister(seed)
 
-    N = 200
+    N = 150  # N = κ
     p = 0.9
     q = 0.1
     P_N = shifted_exponential_pmf(N, 0.01)
 
+    # blocks_1(n) = ceil(Int, sqrt(max(0, n - N))) + 1
+    # blocks_2(n) = max(0, ceil(Int, sqrt(max(0, n - N))) - 5)
     blocks_1(n) = ceil(Int, sqrt(n))
-    blocks_2(n) = max(0, ceil(Int, sqrt(n)) - 5)
+    blocks_2(n) = max(0, ceil(Int, sqrt(n)) - 2)
 
     Xs = Vector{Matrix{Float64}}(undef, n_samples)
     Ys = Vector{Int}(undef, n_samples)
@@ -31,11 +55,31 @@ function main(; seed::Int = 42, n_samples::Int = 10000, eps::Float64 = 0.05)
         Ys[i] = Y
     end
 
-    k = q_est(Xs, eps / 4)
+    X_train, Y_train, X_test, Y_test = train_test_split(Xs, Ys, rng; test_fraction = test_fraction)
+    n_train = length(Y_train)
+    n_test = length(Y_test)
+    println("Train / test split: ", n_train, " / ", n_test, " samples")
+
+    k = q_est(X_train, eps / 4)
     println("k = ", k)
-    rho_H, tau_H, _ = erm_H(Xs, Ys, k)
-    rho_up, tau_up, _ = erm_H_up(Xs, Ys, k)
-    rho_const, tau_const, _ = erm_H_constant_tau(Xs, Ys, k)
+    rho_H, tau_H, _ = erm_H(X_train, Y_train, k)
+    rho_up, tau_up, _ = erm_H_up(X_train, Y_train, k)
+    rho_const, tau_const, _ = erm_H_constant_tau(X_train, Y_train, k)
+
+    const_tau_error_fn = X -> best_approximation_error(X; normalized = true)
+    tau_const_vec = fill(Float64(tau_const), k)
+    train_acc_H = 1 - misclassification_error(rho_H, tau_H, k, X_train, Y_train)
+    train_acc_up = 1 - misclassification_error(rho_up, tau_up, k, X_train, Y_train)
+    train_acc_const = 1 - misclassification_error(rho_const, tau_const_vec, k, X_train, Y_train; error_function = const_tau_error_fn,)
+    test_acc_H = 1 - misclassification_error(rho_H, tau_H, k, X_test, Y_test)
+    test_acc_up = 1 - misclassification_error(rho_up, tau_up, k, X_test, Y_test)
+    test_acc_const = 1 - misclassification_error(rho_const, tau_const_vec, k, X_test, Y_test; error_function = const_tau_error_fn,)
+    println("Train accuracy (erm_H):              ", train_acc_H)
+    println("Train accuracy (erm_H_up):           ", train_acc_up)
+    println("Train accuracy (erm_H_constant_tau): ", train_acc_const)
+    println("Test accuracy (erm_H):              ", test_acc_H)
+    println("Test accuracy (erm_H_up):           ", test_acc_up)
+    println("Test accuracy (erm_H_constant_tau): ", test_acc_const)
 
     println("Time elapsed (main): ", time() - t0, " s")
 
@@ -47,6 +91,9 @@ function main(; seed::Int = 42, n_samples::Int = 10000, eps::Float64 = 0.05)
             io,
             (
                 n_samples = n_samples,
+                test_fraction = test_fraction,
+                n_train = n_train,
+                n_test = n_test,
                 eps = eps,
                 N = N,
                 k = k,
@@ -58,6 +105,12 @@ function main(; seed::Int = 42, n_samples::Int = 10000, eps::Float64 = 0.05)
                 tau_up = tau_up,
                 rho_const = rho_const,
                 tau_const = tau_const,
+                train_accuracy_H = train_acc_H,
+                train_accuracy_up = train_acc_up,
+                train_accuracy_const = train_acc_const,
+                test_accuracy_H = test_acc_H,
+                test_accuracy_up = test_acc_up,
+                test_accuracy_const = test_acc_const,
             ),
         )
     end
@@ -66,6 +119,11 @@ function main(; seed::Int = 42, n_samples::Int = 10000, eps::Float64 = 0.05)
     return (
         Xs = Xs,
         Ys = Ys,
+        X_train = X_train,
+        Y_train = Y_train,
+        X_test = X_test,
+        Y_test = Y_test,
+        test_fraction = test_fraction,
         N = N,
         k = k,
         blocks_1 = blocks_1,
@@ -76,6 +134,12 @@ function main(; seed::Int = 42, n_samples::Int = 10000, eps::Float64 = 0.05)
         tau_up = tau_up,
         rho_const = rho_const,
         tau_const = tau_const,
+        train_accuracy_H = train_acc_H,
+        train_accuracy_up = train_acc_up,
+        train_accuracy_const = train_acc_const,
+        test_accuracy_H = test_acc_H,
+        test_accuracy_up = test_acc_up,
+        test_accuracy_const = test_acc_const,
     )
 end
 
@@ -103,29 +167,41 @@ function configure_plotting!()
     )
 end
 
-function plot_square_step!(plt, x, y; label, color, markersize::Real = 1.8)
+marker_idx(n::Int; start::Int = 1, every::Int = 1) = start > n ? Int[] : (start:every:n)
+
+# position 0, 1, 2 → circle, square, up-triangle (Plots: :rect, :utriangle)
+const STEP_MARKER_SHAPES = (:circle, :rect, :utriangle)
+
+function plot_square_step!(
+    plt,
+    x,
+    y;
+    label,
+    color,
+    position::Int = 0,
+    markersize::Real = 1.8,
+)
     x = collect(x)
     y = Float64.(collect(y))
     Plots.plot!(
-        plt,
-        x,
-        y;
+        plt, x, y;
         seriestype = :steppost,
         label = label,
         color = color,
         linewidth = 1.5,
     )
-    # Plots.scatter!(
-    #     plt,
-    #     x,
-    #     y;
-    #     label = false,
-    #     color = color,
-    #     marker = :circle,
-    #     markersize = markersize,
-    #     markerstrokewidth = 0,
-    #     markerstrokecolor = color,
-    # )
+    interval = floor(Int, length(x) / 12)
+    start = 1 + floor(Int, position * (interval / 3))
+    idx = marker_idx(length(x); start = start, every = interval)
+    Plots.scatter!(
+        plt, x[idx], y[idx];
+        label = false,
+        color = color,
+        markershape = STEP_MARKER_SHAPES[position + 1],
+        markersize = 2 * markersize,
+        markerstrokewidth = 0,
+        markerstrokecolor = color,
+    )
     return plt
 end
 
@@ -137,8 +213,7 @@ end
 
 function add_q_cutoff!(plt, k::Int)
     Plots.vline!(
-        plt,
-        [k];
+        plt, [k];
         label = false,
         linestyle = :dot,
         linecolor = IBM_COLORBLIND[3],
@@ -189,22 +264,13 @@ if abspath(PROGRAM_FILE) == @__FILE__
     s_post = N:s_max
     blocks_color = IBM_COLORBLIND[4]
 
-    const_tau_error_fn = X -> best_approximation_error(X; normalized = true)
-    tau_const_vec = fill(Float64(tau_const), k)
-    err_H = misclassification_error(rho_H, tau_H, k, Xs, Ys)
-    err_up = misclassification_error(rho_up, tau_up, k, Xs, Ys)
-    err_const = misclassification_error(
-        rho_const,
-        tau_const_vec,
-        k,
-        Xs,
-        Ys;
-        error_function = const_tau_error_fn,
-    )
-    println("Misclassification error (erm_H):              ", err_H)
-    println("Misclassification error (erm_H_up):           ", err_up)
-    println("Misclassification error (erm_H_constant_tau): ", err_const)
-    println("Time elapsed (setup through misclassification): ", time() - t_setup, " s")
+    println("Train accuracy (erm_H):              ", results.train_accuracy_H)
+    println("Train accuracy (erm_H_up):           ", results.train_accuracy_up)
+    println("Train accuracy (erm_H_constant_tau): ", results.train_accuracy_const)
+    println("Test accuracy (erm_H):              ", results.test_accuracy_H)
+    println("Test accuracy (erm_H_up):           ", results.test_accuracy_up)
+    println("Test accuracy (erm_H_constant_tau): ", results.test_accuracy_const)
+    println("Time elapsed (setup through accuracies): ", time() - t_setup, " s")
 
     t_plots = time()
     p1 = Plots.plot(;
@@ -216,8 +282,9 @@ if abspath(PROGRAM_FILE) == @__FILE__
         p1,
         s,
         rho_H_plot;
-        label = L"$\mathbf{\rho}\textrm{-EfRM for } \mathcal{H}$",
+        label = L"$\mathbf{\rho}\textrm{-EfRM for } \mathcal{H}^0$",
         color = IBM_COLORBLIND[1],
+        position = 0,
     )
     plot_square_step!(
         p1,
@@ -225,6 +292,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
         rho_up_plot;
         label = L"$\mathbf{\rho}\textrm{-EfRM for } \mathcal{H}^{\uparrow}$",
         color = IBM_COLORBLIND[2],
+        position = 1,
     )
     plot_square_step!(
         p1,
@@ -232,6 +300,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
         rho_const_plot;
         label = L"$\mathbf{\rho}\textrm{-EfRM for } \mathcal{H}^{-}$",
         color = IBM_COLORBLIND[5],
+        position = 2,
     )
     Plots.plot!(
         p1,
@@ -275,8 +344,9 @@ if abspath(PROGRAM_FILE) == @__FILE__
         p2,
         s,
         tau_H_plot;
-        label = L"$\mathbf{\tau}\textrm{-EfRM for } \mathcal{H}$",
+        label = L"$\mathbf{\tau}\textrm{-EfRM for } \mathcal{H}^0$",
         color = IBM_COLORBLIND[1],
+        position = 0,
     )
     plot_square_step!(
         p2,
@@ -284,6 +354,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
         tau_up_plot;
         label = L"$\mathbf{\tau}\textrm{-EfRM for } \mathcal{H}^{\uparrow}$",
         color = IBM_COLORBLIND[2],
+        position = 1,
     )
     plot_square_step!(
         p2,
@@ -291,6 +362,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
         tau_const_plot;
         label = L"$\mathbf{\tau}\textrm{-EfRM for } \mathcal{H}^{-}$",
         color = IBM_COLORBLIND[5],
+        position = 2,
     )
     add_q_cutoff!(p2, k)
 

@@ -55,7 +55,8 @@ Group samples by feature dimension and compute per-sample approximation errors.
 A tuple `(groups, deltas, observed_sizes)` where `groups[s]` lists sample
 indices with `d_{X_i} = s`, `deltas[i]` holds the error vector for sample `i`,
 and `observed_sizes` is the sorted list of observed dimensions in
-`{1, …, k}`.
+`{1, …, k}` for which both labels `0` and `1` appear among samples at size `s`.
+Sizes with only `Y = 0` or only `Y = 1` are dropped.
 
 See also: [`compute_local_costs`](@ref), [`erm_H`](@ref).
 """
@@ -79,6 +80,13 @@ function preprocess_samples(
         d = length(δ)
         if 1 <= d <= k
             push!(get!(groups, d, Int[]), i)
+        end
+    end
+
+    for s in collect(keys(groups))
+        ys = Ys[groups[s]]
+        if all(==(0), ys) || all(==(1), ys)
+            delete!(groups, s)
         end
     end
 
@@ -128,7 +136,7 @@ function best_threshold_cost(values::Vector{Float64}, labels::Vector{Int})
 
         # Only evaluate a threshold after all equal values have been crossed.
         if j == m || values[j] < values[j + 1]
-            if error_count < best_error
+            if error_count < best_error # Ties are won by the smallest tau.
                 best_error = error_count
                 best_tau = values[j]
             end
@@ -224,7 +232,7 @@ function erm_H(
     R, tau_star = compute_local_costs(groups, deltas, Ys, observed_sizes)
 
     for s in observed_sizes
-        r_best = argmin(R[s])
+        r_best = argmin(R[s]) # Ties are won by the smallest rank.
         rho[s] = r_best
         tau[s] = tau_star[s][r_best]
     end
@@ -276,8 +284,8 @@ function extend_monotone!(
         s_right = observed_sizes[j + 1]
 
         for s in (s_left + 1):(s_right - 1)
-            rho[s] = rho[s_left]
-            tau[s] = tau[s_left]
+            rho[s] = rho[s_right] # Extend to the right value.
+            tau[s] = tau[s_right]
         end
     end
 
@@ -351,7 +359,7 @@ function erm_H_up(
                 P_s[r] = P_s[r - 1]
             end
 
-            if r <= s_prev && V_prev[r] < V_prev[P_s[r]]
+            if r <= s_prev && V_prev[r] < V_prev[P_s[r]] # Ties are won by the smallest rank.
                 P_s[r] = r
             end
 
@@ -363,7 +371,7 @@ function erm_H_up(
     end
 
     # Backtracking.
-    rho[s_max] = argmin(V[s_max])
+    rho[s_max] = argmin(V[s_max]) # Ties are won by the smallest rank.
 
     for j in (length(observed_sizes) - 1):-1:1
         s = observed_sizes[j]
@@ -557,7 +565,7 @@ function erm_H_constant_tau(
             j += 1
         end
 
-        if current_loss < best_loss
+        if current_loss < best_loss # Ties are won by the smallest tau.
             best_loss = current_loss
             best_tau = a
         end
@@ -583,7 +591,7 @@ function erm_H_constant_tau(
                 cost += pred != Ys[i]
             end
 
-            if cost < best_cost
+            if cost < best_cost # Ties are won by the smallest rank.
                 best_cost = cost
                 best_r = r
             end
