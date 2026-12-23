@@ -3,6 +3,12 @@
 Empirical risk minimization over rank and threshold maps on
 variable-size samples.
 
+## Environment
+```sh
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
+```
+Execute code with `julia --project=. file.jl`
+
 ## Solver (`solver.jl`)
 
 Main entry points:
